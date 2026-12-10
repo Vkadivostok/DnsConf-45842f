@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [backup, apply]
+        options: [backup, verify, apply]
         default: backup
       backup_cert:
         description: Base64 of the public certificate (for encrypted backup only)

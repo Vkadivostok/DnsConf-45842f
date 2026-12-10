@@ -137,8 +137,34 @@ def main():
             if out.stat().st_size <= 256:
                 raise ValueError("Encrypted backup was not created")
         return
-    if mode != "apply" or digest != os.environ.get("EXPECTED_SHA256") or str(len(candidates)) != os.environ.get("EXPECTED_COUNT"):
+    if mode not in ("apply", "verify") or digest != os.environ.get("EXPECTED_SHA256") or str(len(candidates)) != os.environ.get("EXPECTED_COUNT"):
         raise ValueError("Snapshot differs from the verified backup; no writes performed")
+    if mode == "verify":
+        stats = {}
+        for record in candidates:
+            name = record["name"].lower().rstrip(".")
+            addr = ipaddress.ip_address(record["content"])
+            typ = 1 if addr.version == 4 else 28
+            try:
+                code, values = wire_dns(profile, name, typ)
+                if (code, values) == (0, [str(addr)]):
+                    category = "matches"
+                elif code != 0:
+                    category = "dns_rcode_" + str(code)
+                elif not values:
+                    category = "no_rewrite_answer"
+                elif any(v.startswith("type") for v in values):
+                    category = "other_record_type"
+                else:
+                    category = "different_address_or_multiple"
+            except HTTPError as exc:
+                category = "http_" + str(exc.code)
+            except Exception as exc:
+                category = "dns_read_" + type(exc).__name__
+            stats[category] = stats.get(category, 0) + 1
+        print("Read-only verification: " + json.dumps(stats, sort_keys=True))
+        print("Snapshot stayed identical: " + str(canonical(fetch(profile, token)) == payload).lower())
+        return
     if len(candidates) > 100:
         raise ValueError("Change exceeds the conservative per-profile safety cap")
     if not candidates:
