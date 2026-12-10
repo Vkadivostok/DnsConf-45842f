@@ -55,6 +55,32 @@ public class NextDnsRewriteServiceTest {
     }
 
     @Test
+    public void auditCountsOnlyEqualNearestParentIncludingPlannedRules() {
+        var original = List.of(
+                new RewriteDto("id1", "example.com", OLD),
+                new RewriteDto("id2", "child.example.com", OLD),
+                new RewriteDto("id3", "edge.example.com", NEW),
+                new RewriteDto("id4", "deep.edge.example.com", OLD),
+                new RewriteDto("id5", "same.edge.example.com", NEW),
+                new RewriteDto("id6", "different.example.net", OLD));
+        var p = NextDnsRewriteService.plan(original,
+                List.of(new BypassRoute(OLD, "planned.example.com")), x -> false);
+        assertEquals(3L, NextDnsRewriteService.countSameAnswerDescendants(original, p));
+        assertEquals(7, p.finalCount());
+    }
+
+    @Test
+    public void auditDoesNotTreatMultiAnswerParentAsRedundant() {
+        var original = List.of(
+                new RewriteDto("id1", "example.com", OLD),
+                new RewriteDto("id2", "example.com", NEW),
+                new RewriteDto("id3", "child.example.com", OLD));
+        var p = NextDnsRewriteService.plan(original,
+                List.of(new BypassRoute(OLD, "unrelated.example.net")), x -> false);
+        assertEquals(0L, NextDnsRewriteService.countSameAnswerDescendants(original, p));
+    }
+
+    @Test
     public void emptySourceIsRejected() {
         assertThrows(ProcessException.class,
                 () -> NextDnsRewriteService.plan(existing(500), List.of(), x -> false));

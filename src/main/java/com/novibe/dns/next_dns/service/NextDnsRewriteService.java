@@ -37,7 +37,37 @@ public class NextDnsRewriteService {
 
     public RewritePlan prepare(List<HostsOverrideListsLoader.BypassRoute> overrides) {
         Log.io("Fetching existing rewrites from NextDNS");
-        return plan(nextDnsRewriteClient.fetchRewrites(), overrides, excludeRedirectCheckService::shouldExclude);
+        var existing = nextDnsRewriteClient.fetchRewrites();
+        var result = plan(existing, overrides, excludeRedirectCheckService::shouldExclude);
+        if (Boolean.parseBoolean(System.getenv("NEXTDNS_DRY_RUN"))) {
+            long candidates = countSameAnswerDescendants(existing, result);
+            Log.common("Rewrite audit: same-answer descendant candidates=%s, projected if validated=%s"
+                    .formatted(candidates, result.finalCount() - candidates));
+        }
+        return result;
+    }
+
+    static long countSameAnswerDescendants(List<RewriteDto> existing, RewritePlan plan) {
+        var deleted = new java.util.HashSet<>(plan.deleteIds());
+        Map<String, List<String>> finalAnswers = new LinkedHashMap<>();
+        for (var rule : existing) {
+            if (!deleted.contains(rule.id())) {
+                finalAnswers.computeIfAbsent(rule.name(), ignored -> new ArrayList<>()).add(rule.content());
+            }
+        }
+        for (var route : plan.creates()) {
+            finalAnswers.computeIfAbsent(route.website(), ignored -> new ArrayList<>()).add(route.ip());
+        }
+        return finalAnswers.entrySet().stream().filter(entry -> {
+            String name = entry.getKey();
+            var answers = entry.getValue();
+            if (answers.size() != 1) return false;
+            for (int dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
+                var parent = finalAnswers.get(name.substring(dot + 1));
+                if (parent != null) return parent.size() == 1 && parent.getFirst().equals(answers.getFirst());
+            }
+            return false;
+        }).count();
     }
 
     static RewritePlan plan(List<RewriteDto> existing, List<HostsOverrideListsLoader.BypassRoute> overrides,
