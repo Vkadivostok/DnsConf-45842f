@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-NAME = re.compile(r"[a-z0-9_][a-z0-9_-]*(?:\.[a-z0-9_][a-z0-9_-]*)+")
+NAME = re.compile(r"[a-z0-9_][a-z0-9_-]*(?:\.[a-z0-9_][a-z0-9_-]*)*")
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 TARGETS = {"Vkadivostok/DnsConf-45842f": "45842f", "Vkadivostok/DnsConf-d224ac": "d224ac"}
 
@@ -12,8 +12,12 @@ def group(rows):
     seen = set()
     for r in rows:
         n = r["name"].lower().rstrip(".")
-        if not NAME.fullmatch(n) or not ID.fullmatch(r["id"]) or r["id"] in seen or not isinstance(r["content"], str):
-            raise ValueError("Unexpected record; refusing to apply")
+        if not NAME.fullmatch(n):
+            raise ValueError("Unrecognized DNS name in snapshot")
+        if not ID.fullmatch(r["id"]) or r["id"] in seen:
+            raise ValueError("Invalid or duplicate record ID in snapshot")
+        if not isinstance(r["content"], str):
+            raise ValueError("Missing or nontext DNS answer in snapshot")
         seen.add(r["id"])
         by_name.setdefault(n, []).append(r)
     return by_name
@@ -177,5 +181,12 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        print("Stopped safely or changes need verification; error type=" + type(e).__name__ + (f", HTTP={e.code}" if isinstance(e, HTTPError) else ""), file=sys.stderr)
+        known = {
+            "Unrecognized DNS name in snapshot", "Invalid or duplicate record ID in snapshot",
+            "Missing or nontext DNS answer in snapshot", "Unexpected or incomplete snapshot",
+            "Profile is outside the approved two targets", "Candidate selection changes an effective answer",
+            "Encrypted backup was not created", "Invalid backup recipient certificate"
+        }
+        note = str(e) if type(e) is ValueError and str(e) in known else ""
+        print("Stopped safely or changes need verification; error type=" + type(e).__name__ + (f", HTTP={e.code}" if isinstance(e, HTTPError) else "") + ("; guard=" + note if note else ""), file=sys.stderr)
         sys.exit(1)
