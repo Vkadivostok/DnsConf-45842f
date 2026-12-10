@@ -1,0 +1,44 @@
+name: NextDNS verified rewrite compaction
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [backup, apply]
+        default: backup
+      backup_cert:
+        description: Base64 of the public certificate (for encrypted backup only)
+        type: string
+      expected_sha256:
+        description: SHA256 of the locally decrypted and verified snapshot
+        type: string
+      expected_count:
+        description: Exact deletion count from the verified backup preview
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: dns-nextdns-profile-write
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: DNS
+    steps:
+      - uses: actions/checkout@v5
+      - name: Backup or apply
+        run: python3 tools/compact_nextdns.py
+        env:
+          MODE: ${{ inputs.mode }}
+          BACKUP_CERT: ${{ inputs.backup_cert }}
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          EXPECTED_COUNT: ${{ inputs.expected_count }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'backup'
+        with:
+          name: dns-rewrites-encrypted
+          path: ${{ runner.temp }}/dns-rewrites.cms
+          if-no-files-found: error
+          retention-days: 7
