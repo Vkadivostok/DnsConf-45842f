@@ -130,6 +130,7 @@ def choose_confirmed(profile, rows, candidates):
             continue
         baseline[name] = (exact, wire_dns(profile, name, other))
         selected.append(record)
+    print(f"Preflight A/AAAA: selected={len(selected)}, excluded={len(excluded)}", flush=True)
     if (len(selected), len(excluded)) != approved[profile]:
         raise ValueError("Verified candidate count differs from the approved subset; no writes performed")
     selected_names = {r["name"].lower().rstrip(".") for r in selected}
@@ -219,7 +220,19 @@ def main():
             except Exception as exc:
                 category = "dns_read_" + type(exc).__name__
             stats[category] = stats.get(category, 0) + 1
-        print("Read-only verification: " + json.dumps(stats, sort_keys=True))
+        print("Read-only verification: " + json.dumps(stats, sort_keys=True), flush=True)
+        try:
+            choose_confirmed(profile, rows, candidates)
+            print("Apply preflight (read-only): PASS", flush=True)
+        except Exception as exc:
+            known = {
+                "Verified candidate count differs from the approved subset; no writes performed": "candidate count differs",
+                "An excluded record depends on a candidate ancestor; no writes performed": "protected excluded branch",
+                "Subset would alter an effective stored answer; no writes performed": "stored answer differs",
+                "Invalid DNS verification response": "invalid DNS response",
+                "Invalid DNS label": "invalid DNS label"
+            }
+            print("Apply preflight (read-only): STOP " + known.get(str(exc), type(exc).__name__), flush=True)
         print("Snapshot stayed identical: " + str(canonical(fetch(profile, token)) == payload).lower())
         return
     if len(candidates) > 100:
