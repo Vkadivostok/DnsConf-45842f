@@ -115,6 +115,63 @@ def observe(profile, candidates):
         observed[name] = (exact, inherited)
     return observed
 
+def choose_confirmed(profile, rows, candidates):
+    # Only the confirmed numbers in the two explicitly approved profiles.
+    approved = {"45842f": (7, 1), "d224ac": (82, 2)}
+    selected, excluded, baseline = [], [], {}
+    for record in candidates:
+        name = record["name"].lower().rstrip(".")
+        ip = ipaddress.ip_address(record["content"])
+        own = 1 if ip.version == 4 else 28
+        other = 28 if own == 1 else 1
+        exact = wire_dns(profile, name, own)
+        if exact != (0, [str(ip)]):
+            excluded.append(record)
+            continue
+        baseline[name] = (exact, wire_dns(profile, name, other))
+        selected.append(record)
+    if (len(selected), len(excluded)) != approved[profile]:
+        raise ValueError("Verified candidate count differs from the approved subset; no writes performed")
+    selected_names = {r["name"].lower().rstrip(".") for r in selected}
+    if any(any(r["name"].lower().rstrip(".").endswith("." + n) for n in selected_names) for r in excluded):
+        raise ValueError("An excluded record depends on a candidate ancestor; no writes performed")
+    remove_ids = {r["id"] for r in selected}
+    before, remaining = group(rows), group([r for r in rows if r["id"] not in remove_ids])
+    if any(answer(n, before) != answer(n, remaining) for n in before):
+        raise ValueError("Subset would alter an effective stored answer; no writes performed")
+    print(f"Confirmed subset: selected={len(selected)}, excluded={len(excluded)}", flush=True)
+    return selected, baseline
+
+def restore_missing(profile, token, original, allowed):
+    allowed_ids = {r["id"] for r in allowed}
+    old_ids = {r["id"] for r in original}
+    live = fetch(profile, token)
+    live_ids = {r["id"] for r in live}
+    if not (old_ids - allowed_ids <= live_ids <= old_ids):
+        raise ValueError("Unexpected external changes; refusing automatic rollback")
+    for record in original:
+        if record["id"] in live_ids:
+            continue
+        req = Request(endpoint(profile), method="POST",
+                      headers={"X-Api-Key": token, "Content-Type": "application/json"},
+                      data=json.dumps({k: record[k] for k in ("name", "content")}).encode())
+        for attempt in range(3):
+            try:
+                with urlopen(req, timeout=12) as res:
+                    if res.status not in (200, 201):
+                        raise ValueError("Unexpected restoration result")
+                break
+            except HTTPError as exc:
+                if exc.code != 429 or attempt == 2:
+                    raise
+                time.sleep(61)
+    final = fetch(profile, token)
+    def values(items):
+        return sorted((r["name"], r["content"]) for r in items)
+    if values(final) != values(original):
+        raise ValueError("Automatic restoration could not be verified")
+    print(f"Rollback verified: restored original {len(original)} rewrite values.", flush=True)
+
 def main():
     profile, token = os.environ.get("CLIENT_ID","").strip(), os.environ.get("AUTH_SECRET","").strip()
     if TARGETS.get(os.environ.get("GITHUB_REPOSITORY")) != profile or not token or "," in token:
@@ -170,7 +227,7 @@ def main():
     if not candidates:
         print("No covered records to remove")
         return
-    before = observe(profile, candidates)
+    candidates, before = choose_confirmed(profile, rows, candidates)
     if canonical(fetch(profile, token)) != payload:
         raise ValueError("Profile changed during DNS verification; no writes performed")
     removed = set()
@@ -200,6 +257,9 @@ def main():
                 pass
             time.sleep(15)
         raise ValueError("Post-change DNS responses did not match the baseline")
+    except Exception:
+        restore_missing(profile, token, rows, candidates)
+        raise
     finally:
         print(f"Confirmed successful DELETE responses: {len(removed)}. The encrypted backup is required for restoration.")
 
