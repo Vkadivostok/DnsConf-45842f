@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '30 1 * * *' # 04:30 MSK (01:30 UTC)
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Read-only NextDNS check; do not make changes'
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -11,6 +16,7 @@ jobs:
     environment: DNS
 
     env:
+      NEXTDNS_DRY_RUN: ${{ inputs.dry_run || 'false' }}
       DNS: ${{ vars.DNS }}
       BLOCK: ${{ vars.BLOCK }}
       REDIRECT: ${{ vars.REDIRECT }}
@@ -37,4 +43,4 @@ jobs:
       - name: Run application
         run: |
           echo "Starting application..."
-          java --enable-preview -jar target/*.jar
+          java --enable-preview -jar target/dns-block-and-redirect-configurer-1.0-SNAPSHOT.jar

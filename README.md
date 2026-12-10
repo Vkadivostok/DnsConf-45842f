@@ -166,7 +166,7 @@ For `BLOCK`:
 + If new domains are provided, they will be added
 + The rest block settings are kept untouched
 
-Previously generated data is removed **ONLY** when both `BLOCK` and `REDIRECT` sources were not provided.
+For **NextDNS**, a run with neither `BLOCK` nor `REDIRECT` is refused; existing rules are left intact. The planned redirect count includes existing rules that will be kept. If the total would exceed 500, nothing is changed on that profile. Use the GitHub Actions `dry_run` checkbox (or set `NEXTDNS_DRY_RUN=true` when running locally) to review the plan without writing to NextDNS.
 
 ---
 

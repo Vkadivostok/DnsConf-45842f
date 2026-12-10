@@ -1,6 +1,7 @@
 package com.novibe.dns.next_dns.http;
 
 import com.novibe.common.exception.DnsHttpError;
+import com.novibe.common.exception.ProcessException;
 import com.novibe.common.util.Log;
 import com.novibe.dns.next_dns.http.dto.response.NextDnsResponse;
 import lombok.SneakyThrows;
@@ -30,7 +31,7 @@ public class NextDnsRateLimitedApiProcessor {
             try {
                 R response = request.apply(requestDto);
                 if (ofNullable(response).map(r -> r.getErrors()).isPresent()) {
-                    Log.fail("Failed request: " + response.getErrors());
+                    throw new ProcessException("NextDNS rejected an operation; stopping this profile to avoid further changes.");
                 } else {
                     Log.progress("Current success progress: " + ++successCounter + "/" + requestList.size());
                     waveCounter++;
@@ -45,8 +46,7 @@ public class NextDnsRateLimitedApiProcessor {
                     Log.io("Continue...");
                     waveCounter = 0;
                 } else {
-                    Log.fail(e.toString());
-                    System.exit(1);
+                    throw e;
                 }
             }
         }

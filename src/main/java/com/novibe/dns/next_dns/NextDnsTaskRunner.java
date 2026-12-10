@@ -1,17 +1,15 @@
 package com.novibe.dns.next_dns;
 
 import com.novibe.common.DnsTaskRunner;
-import com.novibe.common.data_sources.HostsOverrideListsLoader;
+import com.novibe.common.exception.ProcessException;
 import com.novibe.common.util.EnvParser;
 import com.novibe.common.util.Log;
-import com.novibe.dns.next_dns.http.dto.request.CreateRewriteDto;
 import com.novibe.dns.next_dns.service.NextDnsDenyService;
 import com.novibe.dns.next_dns.service.NextDnsRewriteService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.Map;
 
 import static com.novibe.common.config.EnvironmentVariables.BLOCK;
 import static com.novibe.common.config.EnvironmentVariables.REDIRECT;
@@ -26,55 +24,51 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
     @Override
     public void greetingMessage() {
         Log.global("Setting up Profile " + dnsProfile.number() + " (NextDNS)");
-        Log.common("""
-                Script behaviour: old BLOCK/REDIRECT settings are about to be updated via provided BLOCK/REDIRECT sources.
-                - if no sources provided, then all NextDNS settings will be removed.
-                - each line is mapped to an IP–domain pair; lines that cannot be parsed are skipped.
-                - if provided only one type of sources, related settings will be updated; another type remain untouched.
-                - if EXCLUDE_REDIRECT domains provided, they will affect both existing and new redirect rules.
-                NextDNS api rate limiter reset config: 60 seconds after the last request""");
     }
 
     @Override
     protected void process() {
         List<String> blockSources = EnvParser.parse(BLOCK);
-        if (!blockSources.isEmpty()) {
-            Log.step("Obtain block lists from %s sources".formatted(blockSources.size()));
-            List<String> blocks = blockListsLoader.fetchWebsites(blockSources);
-            Log.step("Prepare denylist");
-            List<String> filteredBlocklist = nextDnsDenyService.omitExistingDenys(blocks);
-            Log.common("Prepared %s domains to block".formatted(filteredBlocklist.size()));
-            Log.step("Save denylist");
-            nextDnsDenyService.saveDenyList(filteredBlocklist);
-        } else {
-            Log.fail("No block sources provided");
-        }
-
         List<String> rewriteSources = EnvParser.parse(REDIRECT);
-        if (!rewriteSources.isEmpty()) {
-
-            Log.step("Obtain rewrite lists from %s sources".formatted(rewriteSources.size()));
-            List<HostsOverrideListsLoader.BypassRoute> overrides = overrideListsLoader.fetchWebsites(rewriteSources);
-
-            Log.step("Prepare rewrites");
-            Map<String, CreateRewriteDto> requests = nextDnsRewriteService.buildNewRewrites(overrides);
-            List<CreateRewriteDto> createRewriteDtos = nextDnsRewriteService.cleanupOutdatedAndExcluded(requests);
-
-            Log.step("Save rewrites");
-            nextDnsRewriteService.saveRewrites(createRewriteDtos);
-        } else {
-            Log.fail("No rewrite sources provided");
+        if (blockSources.isEmpty() && rewriteSources.isEmpty()) {
+            throw new ProcessException("No list sources configured; no changes made.");
         }
 
-        if (blockSources.isEmpty() && rewriteSources.isEmpty()) {
-            Log.step("Remove settings");
-            nextDnsDenyService.removeAll();
-            nextDnsRewriteService.removeAll();
+        NextDnsRewriteService.RewritePlan rewrites = null;
+        if (!rewriteSources.isEmpty()) {
+            Log.step("Prepare rewrite plan (read only)");
+            rewrites = nextDnsRewriteService.prepare(overrideListsLoader.fetchWebsites(rewriteSources));
+            Log.common("Rewrite plan: current=%s, remove=%s, add=%s, projected=%s".formatted(
+                    rewrites.currentCount(), rewrites.deleteIds().size(), rewrites.creates().size(), rewrites.finalCount()));
+            rewrites.requireCapacity();
+        }
+
+        List<String> blocks = List.of();
+        if (!blockSources.isEmpty()) {
+            Log.step("Prepare denylist plan (read only)");
+            var rawBlocks = blockListsLoader.fetchWebsites(blockSources);
+            if (rawBlocks.isEmpty()) {
+                throw new ProcessException("Block sources yielded no usable entries; refusing to change this profile.");
+            }
+            blocks = nextDnsDenyService.omitExistingDenys(rawBlocks);
+            Log.common("Denylist plan: add=" + blocks.size());
+        }
+
+        if (Boolean.parseBoolean(System.getenv("NEXTDNS_DRY_RUN"))) {
+            Log.common("Dry run: no NextDNS changes made.");
+            return;
+        }
+
+        if (rewrites != null) {
+            nextDnsRewriteService.apply(rewrites);
+        }
+        if (!blocks.isEmpty()) {
+            nextDnsDenyService.saveDenyList(blocks);
         }
     }
 
     @Override
     protected void finishMessage() {
-        Log.global("Profile " + dnsProfile.number() + " (NextDNS) set up successfully");
+        Log.global("Profile " + dnsProfile.number() + " (NextDNS) completed");
     }
 }

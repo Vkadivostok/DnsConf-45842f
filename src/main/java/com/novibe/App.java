@@ -22,25 +22,32 @@ public class App {
 
         String commonsBasePackage = "com.novibe.common";
         commonContext = new AnnotationConfigApplicationContext(commonsBasePackage);
-        AnnotationConfigApplicationContext currentContext = null;
+        boolean failed = false;
 
         for (DnsProfile dnsProfile : dnsProfiles) {
+            AnnotationConfigApplicationContext currentContext = null;
             try {
+                if (Boolean.parseBoolean(System.getenv("NEXTDNS_DRY_RUN")) && !"NEXTDNS".equals(dnsProfile.dnsProvider())) {
+                    throw new ProcessException("Dry run is supported only for NextDNS; no changes made.");
+                }
                 currentContext = loadProfileContext(dnsProfile);
 
                 DnsTaskRunner runner = currentContext.getBean(DnsTaskRunner.class);
                 runner.run();
 
             } catch (ProcessException processException) {
+                failed = true;
                 Log.fail("Process Exception on profile " + dnsProfile.number());
                 Log.fail(processException.getMessage());
             } catch (Exception exception) {
+                failed = true;
                 Log.fail("Unexpected exception on profile " + dnsProfile.number());
                 exception.printStackTrace(System.out);
             } finally {
                 if (nonNull(currentContext)) currentContext.close();
             }
         }
+        if (failed) System.exit(1);
     }
 
     private static @NonNull AnnotationConfigApplicationContext loadProfileContext(DnsProfile dnsProfile) {
