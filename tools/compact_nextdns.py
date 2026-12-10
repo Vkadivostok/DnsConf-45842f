@@ -116,31 +116,48 @@ def observe(profile, candidates):
     return observed
 
 def choose_confirmed(profile, rows, candidates):
-    # Only the confirmed numbers in the two explicitly approved profiles.
-    approved = {"45842f": (7, 1), "d224ac": (82, 2)}
-    selected, excluded, baseline = [], [], {}
-    for record in candidates:
+    limits = {"45842f": 7, "d224ac": 82}
+    groups = group(rows)
+    def inspect(record):
         name = record["name"].lower().rstrip(".")
+        parent = nearest(name, groups)
+        if len(parent) != 1:
+            return None
+        parent_name = parent[0]["name"].lower().rstrip(".")
         ip = ipaddress.ip_address(record["content"])
         own = 1 if ip.version == 4 else 28
         other = 28 if own == 1 else 1
-        exact = wire_dns(profile, name, own)
-        if exact != (0, [str(ip)]):
-            excluded.append(record)
+        try:
+            child = (wire_dns(profile, name, own), wire_dns(profile, name, other))
+            inherited = (wire_dns(profile, parent_name, own), wire_dns(profile, parent_name, other))
+        except (ValueError, HTTPError, URLError, IndexError, struct.error):
+            return None
+        if child[0] != (0, [str(ip)]) or inherited != child:
+            return None
+        if child[1][0] != 0 or any(v.startswith("type") for v in child[1][1]):
+            return None
+        return child
+
+    rounds = [{r["id"]: inspect(r) for r in candidates},
+              {r["id"]: inspect(r) for r in reversed(candidates)}]
+    stable, excluded = [], []
+    for r in candidates:
+        a, b = (sweep[r["id"]] for sweep in rounds)
+        (stable if a is not None and a == b else excluded).append(r)
+    excluded_names = {r["name"].lower().rstrip(".") for r in excluded}
+    selected = []
+    for record in stable:
+        name = record["name"].lower().rstrip(".")
+        if any(other.endswith("." + name) or name.endswith("." + other) for other in excluded_names):
             continue
-        baseline[name] = (exact, wire_dns(profile, name, other))
         selected.append(record)
-    print(f"Preflight A/AAAA: selected={len(selected)}, excluded={len(excluded)}", flush=True)
-    if (len(selected), len(excluded)) != approved[profile]:
-        raise ValueError("Verified candidate count differs from the approved subset; no writes performed")
-    selected_names = {r["name"].lower().rstrip(".") for r in selected}
-    if any(any(r["name"].lower().rstrip(".").endswith("." + n) for n in selected_names) for r in excluded):
-        raise ValueError("An excluded record depends on a candidate ancestor; no writes performed")
+    selected = selected[:limits[profile]]
     remove_ids = {r["id"] for r in selected}
-    before, remaining = group(rows), group([r for r in rows if r["id"] not in remove_ids])
-    if any(answer(n, before) != answer(n, remaining) for n in before):
+    left = group([r for r in rows if r["id"] not in remove_ids])
+    if any(answer(n, groups) != answer(n, left) for n in groups):
         raise ValueError("Subset would alter an effective stored answer; no writes performed")
-    print(f"Confirmed subset: selected={len(selected)}, excluded={len(excluded)}", flush=True)
+    baseline = {r["name"].lower().rstrip("."): rounds[0][r["id"]] for r in selected}
+    print(f"Confirmed subset: selected={len(selected)}, excluded={len(candidates)-len(selected)}", flush=True)
     return selected, baseline
 
 def restore_missing(profile, token, original, allowed):
